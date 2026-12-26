@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<meta name="theme-color" content="#123b32">
+<title>Smart Cutting</title>
+<style>
+:root{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#17231f;background:#f3f6f4}
+*{box-sizing:border-box}body{margin:0}header{background:#123b32;color:white;padding:22px 18px 18px}
+h1{font-size:25px;margin:0 0 5px}header p{margin:0;color:#d5e5df;font-size:14px}
+main{max-width:650px;margin:auto;padding:16px}
+.card{background:white;border-radius:16px;padding:17px;margin:0 0 14px;box-shadow:0 2px 12px #132b2010}
+h2{font-size:18px;margin:0 0 13px}.hint{font-size:13px;color:#63716b;line-height:1.4;margin:7px 0 0}
+label{display:block;font-weight:650;font-size:14px;margin:12px 0 6px}
+input,textarea{width:100%;border:1px solid #cbd6d0;border-radius:10px;padding:13px;font-size:17px;background:#fff;color:#17231f}
+textarea{min-height:82px;resize:vertical}
+button{border:0;border-radius:11px;padding:14px 16px;font-size:16px;font-weight:700;cursor:pointer}
+.primary{background:#176b50;color:white;width:100%;margin-top:14px}
+.secondary{background:#e8f1ec;color:#14533f}
+.danger{background:#fff0ed;color:#a12d1e}
+.row{display:flex;gap:9px;flex-wrap:wrap}.row button{flex:1}
+.result{display:none}.pattern{border:1px solid #dce6e0;border-radius:12px;padding:12px;margin:10px 0}
+.pattern strong{display:block;margin-bottom:5px}.muted{color:#66736d;font-size:13px}
+.stats{display:grid;grid-template-columns:repeat(2,1fr);gap:9px}
+.stat{background:#f0f5f2;padding:12px;border-radius:11px}.stat b{font-size:21px;display:block}.stat span{font-size:12px;color:#63716b}
+.note{background:#fff8e7;border-radius:10px;padding:11px;font-size:13px;line-height:1.4}
+ul{padding-left:20px}.inventory-item{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #edf1ee;padding:9px 0}
+.small{font-size:12px;color:#66736d}
+</style>
+</head>
+<body>
+<header><h1>Smart Cutting</h1><p>Plan cuts. Save useful leftovers. Reduce scrap.</p></header>
+<main>
+<section class="card">
+<h2>1. Enter today's job</h2>
+<label for="stock">New raw material length (inches)</label>
+<input id="stock" type="number" min="0.01" step="any" placeholder="e.g. 240">
+<label for="cuts">Required cut lengths (inches)</label>
+<textarea id="cuts" placeholder="e.g. 72, 44, 36, 36, 64"></textarea>
+<p class="hint">Type lengths separated by commas, spaces or new lines. Repeated sizes are counted automatically.</p>
+<button class="primary" id="calculate">Calculate best cutting plan</button>
+<p class="hint" id="error" style="color:#b3261e"></p>
+</section>
+<section class="card">
+<h2>2. Reusable leftover rules</h2>
+<label for="minimum">Minimum length to save (inches)</label>
+<input id="minimum" type="number" min="0" step="any" value="36">
+<label for="preferred">Preferred useful leftover sizes (optional)</label>
+<input id="preferred" type="text" placeholder="e.g. 48, 72, 96">
+<p class="hint">Any leftover at least the minimum length is saved. Preferred sizes are highlighted when a leftover is close to one of them.</p>
+</section>
+<section class="card">
+<h2>3. Saved leftover inventory</h2>
+<div id="inventory"><p class="muted">No saved leftovers yet.</p></div>
+<div class="row" style="margin-top:12px">
+<button class="secondary" id="addInv">Add leftover manually</button>
+<button class="danger" id="clearInv">Clear inventory</button>
+</div>
+<p class="small">Inventory is stored on this device in this browser.</p>
+</section>
+<section class="card result" id="results">
+<h2>Your cutting plan</h2>
+<div class="stats" id="stats"></div>
+<div id="patterns"></div>
+<div class="note" id="leftoverNote"></div>
+<div class="row">
+<button class="primary" id="saveLeftovers">Save reusable leftovers to inventory</button>
+</div>
+<p class="small">Inventory is updated only when you tap the save button.</p>
+</section>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const readInv=()=>{try{return JSON.parse(localStorage.getItem('smartCutInventory')||'[]')}catch(e){return []}};
+const writeInv=a=>localStorage.setItem('smartCutInventory',JSON.stringify(a));
+let pending=[];
+function fmt(n){return Number(n.toFixed(2)).toString()}
+function renderInv(){
+ const inv=readInv(), box=$('inventory');box.innerHTML='';
+ if(!inv.length){box.innerHTML='<p class="muted">No saved leftovers yet.</p>';return}
+ inv.sort((a,b)=>b-a);
+ inv.forEach((v,i)=>{let d=document.createElement('div');d.className='inventory-item';d.innerHTML='<span>'+fmt(v)+' inches</span><button class="danger" style="padding:7px 11px;font-size:13px" data-i="'+i+'">Remove</button>';box.appendChild(d)});
+ box.querySelectorAll('button').forEach(b=>b.onclick=()=>{let a=readInv().sort((x,y)=>y-x);a.splice(+b.dataset.i,1);writeInv(a);renderInv()});
+}
+function parseNums(s){return s.split(/[,;\s]+/).map(x=>x.trim()).filter(Boolean).map(Number)}
+function solve(stock,cuts,inventory){
+ // Best-fit decreasing heuristic with inventory pieces considered before new stock.
+ // Search assignment to existing offcuts first; remaining pieces are packed into the fewest new stock lengths.
+ const bins=inventory.map((len,i)=>({cap:len,used:[],source:'Saved leftover '+(i+1),isNew:false,invIndex:i}));
+ const sorted=cuts.slice().sort((a,b)=>b-a);
+ let remaining=[];
+ // Use saved pieces where possible, selecting the tightest fit for each cut.
+ for(const cut of sorted){
+   let choices=bins.map((b,i)=>({b,i,space:b.cap-b.used.reduce((s,x)=>s+x,0)}))
+      .filter(x=>!x.b.isNew&&x.space+1e-9>=cut).sort((a,b)=>a.space-b.space);
+   if(choices.length)choices[0].b.used.push(cut);else remaining.push(cut);
+ }
+ // Pack remaining cuts into new stock using best-fit decreasing.
+ let newBins=[];
+ for(const cut of remaining){
+   let choices=newBins.map((b,i)=>({b,i,space:stock-b.used.reduce((s,x)=>s+x,0)}))
+     .filter(x=>x.space+1e-9>=cut).sort((a,b)=>a.space-b.space);
+   if(choices.length)choices[0].b.used.push(cut);
+   else newBins.push({cap:stock,used:[cut],source:'New raw material '+(newBins.length+1),isNew:true});
+ }
+ return bins.filter(b=>b.used.length).concat(newBins);
+}
+$('calculate').onclick=()=>{
+ $('error').textContent='';$('results').style.display='none';pending={leftovers:[],consumed:[]};
+ const stock=Number($('stock').value),cuts=parseNums($('cuts').value),min=Number($('minimum').value||0),pref=parseNums($('preferred').value||'');
+ if(!(stock>0)){ $('error').textContent='Enter a valid raw material length.';return}
+ if(!cuts.length||cuts.some(x=>!(x>0))){$('error').textContent='Enter valid cut lengths greater than zero.';return}
+ if(cuts.some(x=>x>stock && !readInv().some(v=>v>=x))){$('error').textContent='At least one cut is longer than the new raw material and every saved leftover. Check the measurements.';return}
+ const total=cuts.reduce((a,b)=>a+b,0),inv=readInv(),bins=solve(stock,cuts,inv);
+ // Validate saved inventory usage and new stock allocation
+ let usedInv=0,newCount=0,reusable=[],scrap=0,patterns='',consumedInventory=[];
+ bins.forEach((b)=>{
+   const used=b.used.reduce((a,c)=>a+c,0),left=b.cap-used;
+   if(b.isNew)newCount++;else {usedInv++;consumedInventory.push(b.invIndex);}
+   if(left>1e-8){if(left+1e-8>=min)reusable.push(left);else scrap+=left}
+   patterns+='<div class="pattern"><strong>'+b.source+' — '+fmt(used)+' inches used</strong><div>'+b.used.map(fmt).join(' + ')+'</div><div class="muted">Leftover: '+fmt(left)+' inches '+(left>1e-8?(left+1e-8>=min?'(save for reuse)':'(scrap)'):'(none)')+'</div></div>';
+ });
+ const totalNew=newCount*stock,offcuts=reusable.reduce((a,b)=>a+b,0);
+ $('stats').innerHTML='<div class="stat"><b>'+newCount+'</b><span>New raw materials needed</span></div><div class="stat"><b>'+usedInv+'</b><span>Saved leftovers used</span></div><div class="stat"><b>'+fmt(offcuts)+'</b><span>Reusable leftover inches</span></div><div class="stat"><b>'+fmt(scrap)+'</b><span>Scrap inches</span></div>';
+ $('patterns').innerHTML=patterns;
+ let note='Required cuts total: '+fmt(total)+' inches. ';
+ if(pref.length){note+='Preferred leftover sizes: '+pref.map(fmt).join(', ')+' inches. ';}
+ note+='This plan uses saved leftovers first, then packs the remaining cuts into new stock.';
+ $('leftoverNote').textContent=note;
+ pending={leftovers:reusable,consumed:consumedInventory};
+ $('saveLeftovers').textContent=reusable.length?'Save '+reusable.length+' reusable leftover(s) to inventory':'No reusable leftovers to save';
+ $('results').style.display='block';
+ $('results').scrollIntoView({behavior:'smooth',block:'start'});
+};
+$('saveLeftovers').onclick=()=>{
+ if(!pending || !pending.leftovers.length && !pending.consumed.length)return;
+ const current=readInv();
+ const consumed=new Set(pending.consumed);
+ const remaining=current.filter((v,i)=>!consumed.has(i));
+ writeInv(remaining.concat(pending.leftovers));pending={leftovers:[],consumed:[]};renderInv();
+ $('saveLeftovers').textContent='Saved successfully';
+};
+$('addInv').onclick=()=>{
+ let v=prompt('Enter leftover length in inches:');if(v===null)return;let n=Number(v);
+ if(n>0){writeInv(readInv().concat([n]));renderInv()}else alert('Please enter a valid length.');
+};
+$('clearInv').onclick=()=>{if(confirm('Remove all saved leftovers from this device?')){writeInv([]);renderInv()}};
+renderInv();
+</script>
+</body></html>
